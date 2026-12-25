@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta name="theme-color" content="#070a10">
+<title>Merry Christmas from _ixzero</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#071019;font-family:Georgia,'Times New Roman',serif}body{touch-action:pan-y}#scene{position:fixed;inset:0;width:100%;height:100%;display:block}#vignette{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 42%,rgba(28,55,47,.12) 0%,transparent 48%,rgba(0,0,0,.58) 120%)}#greeting{position:fixed;z-index:2;top:max(22px,env(safe-area-inset-top));left:0;right:0;text-align:center;color:#f7e8c5;font-size:clamp(16px,2.4vw,25px);letter-spacing:.11em;text-shadow:0 0 14px #e8a849,0 2px 18px #000;pointer-events:none;opacity:.94}#fallback{display:none;position:fixed;inset:0;place-items:center;color:#f7e8c5;text-align:center;padding:32px;font:14px/1.6 system-ui;background:radial-gradient(ellipse at 50% 40%,#18332d,#070a10 70%)}
+</style></head>
+<body><canvas id="scene"></canvas><div id="greeting">Merry Christmas from _ixzero.</div><div id="fallback">This experience needs a browser with WebGL2 enabled.<br>Try opening this file in a recent version of Chrome or Firefox.</div>
+<script>
+(()=>{'use strict';
+const canvas=document.getElementById('scene'),gl=canvas.getContext('webgl2',{alpha:false,antialias:true,depth:true,powerPreference:'high-performance'});
+if(!gl){document.getElementById('fallback').style.display='grid';return;}
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const phrases=['Merry Christmas','Feliz Navidad','Joyeux Noël','Frohe Weihnachten','Buon Natale','Feliz Natal','С Рождеством','メリークリスマス','圣诞快乐','शुभ क्रिसमस','عيد ميلاد مجيد'];
+const rand=(a,b)=>a+Math.random()*(b-a),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+let quality=innerWidth<650?.72:1, dpr=Math.min(devicePixelRatio||1,innerWidth<650?1.25:1.7), paused=false, last=0, elapsed=0, giftOpen=false, giftMix=0, rot=0, dragging=false, lastX=0, fpsWindow=0, fpsFrames=0, userRot=0;
+// Matrix utilities (column-major)
+const mat4=()=>new Float32Array(16);
+function perspective(o,fovy,aspect,near,far){let f=1/Math.tan(fovy/2),nf=1/(near-far);o.fill(0);o[0]=f/aspect;o[5]=f;o[10]=(far+near)*nf;o[11]=-1;o[14]=2*far*near*nf;return o;}
+function lookAt(o,eye,center,up){let zx=eye[0]-center[0],zy=eye[1]-center[1],zz=eye[2]-center[2],l=Math.hypot(zx,zy,zz);zx/=l;zy/=l;zz/=l;let xx=up[1]*zz-up[2]*zy,xy=up[2]*zx-up[0]*zz,xz=up[0]*zy-up[1]*zx;l=Math.hypot(xx,xy,xz);xx/=l;xy/=l;xz/=l;let yx=zy*xz-zz*xy,yy=zz*xx-zx*xz,yz=zx*xy-zy*xx;o[0]=xx;o[1]=yx;o[2]=zx;o[3]=0;o[4]=xy;o[5]=yy;o[6]=zy;o[7]=0;o[8]=xz;o[9]=yz;o[10]=zz;o[11]=0;o[12]=-(xx*eye[0]+xy*eye[1]+xz*eye[2]);o[13]=-(yx*eye[0]+yy*eye[1]+yz*eye[2]);o[14]=-(zx*eye[0]+zy*eye[1]+zz*eye[2]);o[15]=1;return o;}
+function mul(a,b){let o=mat4();for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;}
+function translate(x,y,z){let m=mat4();m[0]=m[5]=m[10]=m[15]=1;m[12]=x;m[13]=y;m[14]=z;return m;}
+function scale(x,y,z){let m=mat4();m[0]=x;m[5]=y;m[10]=z;m[15]=1;return m;}
+function rotX(a){let m=mat4(),c=Math.cos(a),s=Math.sin(a);m[0]=1;m[5]=c;m[6]=s;m[9]=-s;m[10]=c;m[15]=1;return m;}
+function rotY(a){let m=mat4(),c=Math.cos(a),s=Math.sin(a);m[0]=c;m[2]=-s;m[5]=1;m[8]=s;m[10]=c;m[15]=1;return m;}
+function compose(...ms){return ms.reduce((a,b)=>mul(a,b));}
+function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;}
+function program(vs,fs){let p=gl.createProgram();gl.attachShader(p,shader(gl.VERTEX_SHADER,vs));gl.attachShader(p,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p;}
+const solid=program(`#version 300 es
+in vec3 aPos;in vec3 aNormal;in vec3 aColor;uniform mat4 uMVP;uniform mat4 uModel;out vec3 vN;out vec3 vC;out vec3 vW;void main(){vec4 w=uModel*vec4(aPos,1.);vW=w.xyz;vN=mat3(uModel)*aNormal;vC=aColor;gl_Position=uMVP*vec4(aPos,1.);}` ,`#version 300 es
+precision highp float;in vec3 vN;in vec3 vC;in vec3 vW;uniform vec3 uLight;uniform float uGlow;out vec4 outColor;void main(){vec3 n=normalize(vN);float d=max(dot(n,normalize(uLight-vW)),0.);float rim=pow(1.-max(dot(n,normalize(vec3(0.,2.,9.)-vW)),0.),2.);vec3 c=vC*(.34+.78*d)+vC*rim*.18+vC*uGlow;outColor=vec4(c,1.);}`);
+const wordProg=program(`#version 300 es
+precision highp float;layout(location=0)in vec2 aCorner;layout(location=1)in vec3 iPos;layout(location=2)in vec2 iSize;layout(location=3)in vec4 iUV;layout(location=4)in vec3 iColor;layout(location=5)in float iAngle;layout(location=6)in vec3 iStart;uniform mat4 uVP;uniform vec3 uRight;uniform vec3 uUp;uniform float uTime;uniform float uBuild;out vec2 vUV;out vec3 vCol;out float vFade;void main(){float t=clamp(uBuild,0.,1.);float e=t*t*(3.-2.*t);vec3 p=mix(iStart,iPos,e);p+=vec3(sin(uTime*.55+iPos.y*1.7+iPos.x)*.025, sin(uTime*.8+iPos.x*2.)*.025,cos(uTime*.5+iPos.z*2.)*.02)*(0.25+e*.75);float ca=cos(iAngle),sa=sin(iAngle);vec2 q=vec2(aCorner.x*ca-aCorner.y*sa,aCorner.x*sa+aCorner.y*ca);vec3 world=p+uRight*q.x*iSize.x+uUp*q.y*iSize.y;gl_Position=uVP*vec4(world,1.);vUV=iUV.xy+vec2((aCorner.x+.5)*iUV.z,(aCorner.y+.5)*iUV.w);vCol=iColor;vFade=.78+.22*e;}` ,`#version 300 es
+precision highp float;in vec2 vUV;in vec3 vCol;in float vFade;uniform sampler2D uAtlas;uniform float uTime;out vec4 outColor;void main(){float a=texture(uAtlas,vUV).a;if(a<.08)discard;float glow=smoothstep(.12,.9,a);vec3 c=vCol*(.72+glow*.45)+vCol*.22;outColor=vec4(c,a*vFade);}`);
+const pointProg=program(`#version 300 es
+precision highp float;in vec3 aPos;in vec3 aColor;in float aSize;uniform mat4 uVP;uniform float uTime;uniform float uScale;uniform float uFall;out vec3 vColor;void main(){vec3 p=aPos;p.x+=sin(uTime*.6+aPos.y*2.)*.012;p.y+=uFall*mod(uTime*.24+aPos.x*.13,8.);if(p.y>7.)p.y-=8.;gl_Position=uVP*vec4(p,1.);gl_PointSize=clamp(aSize*uScale*220./max(2.,gl_Position.w),1.,9.);vColor=aColor;}` ,`#version 300 es
+precision highp float;in vec3 vColor;out vec4 outColor;void main(){vec2 q=gl_PointCoord-.5;float r=length(q);float a=1.-smoothstep(.28,.5,r);if(a<.02)discard;outColor=vec4(vColor*(1.1+.7*(1.-r)),a);}`);
+// A high-resolution multilingual glyph atlas. Each wish is a real text glyph group,
+// not a particle pretending to be a word. System script fallback covers Arabic, Devanagari,
+// Cyrillic, Japanese and Chinese on modern Android/desktop browsers.
+const atlas=document.createElement('canvas');atlas.width=2048;atlas.height=1024;
+const ac=atlas.getContext('2d');ac.clearRect(0,0,2048,1024);let uv=[];
+phrases.forEach((s,i)=>{
+ const col=i%2,row=Math.floor(i/2),cw=1024,ch=1024/6,x=col*cw,y=row*ch;
+ ac.save();ac.font='700 106px sans-serif';ac.textAlign='center';ac.textBaseline='middle';
+ ac.direction=(i===10?'rtl':'ltr');ac.lineJoin='round';ac.lineWidth=12;ac.strokeStyle='rgba(4,18,14,.96)';
+ ac.shadowColor='rgba(255,225,166,.95)';ac.shadowBlur=16;ac.strokeText(s,x+cw/2,y+ch/2,980);
+ ac.shadowColor='rgba(255,255,255,.75)';ac.shadowBlur=10;ac.fillStyle='#fff';ac.fillText(s,x+cw/2,y+ch/2,980);
+ ac.restore();uv.push([x/2048,1-(y+ch)/1024,cw/2048,ch/1024]);
+});
+const atlasTex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,atlasTex);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.generateMipmap(gl.TEXTURE_2D);
+// Thousands of readable wishes occupy several depth shells of the canopy.
+// The front hemisphere is deliberately denser so multilingual lettering is visible on phones.
+const wishCount=innerWidth<650?3000:4600, words=new Float32Array(wishCount*16);
+const palette=[[1,.88,.56],[1,.48,.35],[1,.96,.82],[.65,.96,.76],[.82,.76,1],[1,.66,.75],[.75,.96,.91]];
+for(let i=0;i<wishCount;i++){
+ const t=Math.pow(rand(),.84),h=.28+t*5.55,maxR=2.02*(1-t),front=Math.random()<.84;
+ const a=front?rand(-.16,Math.PI+.16):rand(0,Math.PI*2);
+ const scallop=1-.075*Math.pow(Math.max(0,Math.cos(a*12+t*7)),9);
+ const rad=maxR*(.56+.44*rand())*scallop;
+ const x=Math.cos(a)*rad,z=Math.sin(a)*rad*.76;
+ // Front-facing words sit just proud of the boughs; rear words preserve the full 3D volume.
+ const depthNudge=front?.28:0;
+ let phrase=i%phrases.length,u=uv[phrase],c=palette[Math.floor(rand(0,palette.length))];
+ const w=rand(.46,.66)*(1-.10*t),hh=w/4.95,o=i*16;
+ const start=[rand(-5.4,5.4),rand(-1.4,7.4),rand(-4.6,4.6)];
+ words.set([x-.22,h,z+depthNudge,w,hh,u[0],u[1],u[2],u[3],c[0],c[1],c[2],rand(-.10,.10),start[0],start[1],start[2]],o);
+}
+const quad=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-.5,-.5,.5,-.5,-.5,.5,.5,.5]),gl.STATIC_DRAW);
+const inst=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,inst);gl.bufferData(gl.ARRAY_BUFFER,words,gl.DYNAMIC_DRAW);const wvao=gl.createVertexArray();gl.bindVertexArray(wvao);gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,inst);let attrs=[[1,3,0],[2,2,12],[3,4,20],[4,3,36],[5,1,48],[6,3,52]];attrs.forEach(([loc,n,off])=>{gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,n,gl.FLOAT,false,64,off);gl.vertexAttribDivisor(loc,1);});gl.bindVertexArray(null);
+// Procedural evergreen: every branch is a real 3D cluster of tapered pine needles.
+// Unlike the previous tiny point sprites, this builds overlapping boughs with broad leafy volume.
+const leafVerts=[];
+function vnorm(v){const l=Math.hypot(v[0],v[1],v[2])||1;return [v[0]/l,v[1]/l,v[2]/l];}
+function leafTri(a,b,c,col){const u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]],n=vnorm([u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]]);for(const q of [a,b,c])leafVerts.push(...q,...n,...col);}
+function pineNeedle(p,dir,side,len,width,col){
+ dir=vnorm(dir);let dot=dir[0]*side[0]+dir[1]*side[1]+dir[2]*side[2];side=vnorm([side[0]-dot*dir[0],side[1]-dot*dir[1],side[2]-dot*dir[2]]);
+ let normal=vnorm([dir[1]*side[2]-dir[2]*side[1],dir[2]*side[0]-dir[0]*side[2],dir[0]*side[1]-dir[1]*side[0]]);
+ const left=[p[0]-side[0]*width*.5,p[1]-side[1]*width*.5,p[2]-side[2]*width*.5];
+ const right=[p[0]+side[0]*width*.5,p[1]+side[1]*width*.5,p[2]+side[2]*width*.5];
+ const tip=[p[0]+dir[0]*len,p[1]+dir[1]*len,p[2]+dir[2]*len];
+ const ridge=[p[0]+dir[0]*len*.55+normal[0]*width*.22,p[1]+dir[1]*len*.55+normal[1]*width*.22,p[2]+dir[2]*len*.55+normal[2]*width*.22];
+ const faces=[[left,right,ridge],[right,tip,ridge],[tip,left,ridge]];
+ for(const f of faces){leafTri(f[0],f[1],f[2],col);leafTri(f[2],f[1],f[0],col);}
+}
+const pinePalette=[[.035,.23,.105],[.045,.31,.13],[.075,.39,.17],[.10,.43,.20],[.025,.18,.08],[.13,.46,.21]];
+for(let tier=0;tier<13;tier++){
+ const y=.48+tier*.435,base=2.03*(1-y/6.22);if(base<.12)continue;
+ const branchN=tier<8?22:16;
+ for(let b=0;b<branchN;b++){
+  const a=b*Math.PI*2/branchN+tier*.235,ca=Math.cos(a),sa=Math.sin(a),radial=[ca,0,sa],tangent=[-sa,0,ca];
+  const len=base*rand(.86,1.12);
+  // Main bough is built from six overlapping spray stations, each with an outward and side fan.
+  for(let station=0;station<7;station++){
+   const f=.16+station*.135,rr=len*f;
+   const anchor=[-.22+ca*rr,y-.31*f,sa*rr*.76+rand(-.018,.018)];
+   for(let n=0;n<7;n++){
+    const sideSign=(n%2?1:-1),lift=(n%3===0?.36:(n%3===1?-.22:.12));
+    let dir=[radial[0]*(.64+rand(0,.18))+tangent[0]*sideSign*rand(.15,.48),lift+rand(-.15,.18),radial[2]*(.64+rand(0,.18))+tangent[2]*sideSign*rand(.15,.48)];
+    let side=[tangent[0]*.76+radial[0]*-.12,.56*sideSign,tangent[2]*.76+radial[2]*-.12];
+    const color=pinePalette[Math.floor(rand(0,pinePalette.length))],needleLen=rand(.14,.25)*(0.72+base*.22),width=rand(.032,.052);
+    pineNeedle(anchor,dir,side,needleLen,width,color);
+   }
+  }
+ }
+}
+const leafBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,leafBuffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(leafVerts),gl.STATIC_DRAW);
+const leafVAO=gl.createVertexArray();gl.bindVertexArray(leafVAO);gl.bindBuffer(gl.ARRAY_BUFFER,leafBuffer);
+[[0,3,0],[1,3,12],[2,3,24]].forEach(([l,n,o])=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,36,o);});gl.bindVertexArray(null);
+const leafVertexCount=leafVerts.length/9;
+let snow=[];
+// Snow rests along the outer branch fans, with a restrained foreground flurry.
+for(let tier=0;tier<11;tier++){let y=.58+tier*.49,r=1.92*(1-y/6.15);for(let b=0;b<22;b++){let a=b*Math.PI*2/22+tier*.23,rr=r*rand(.76,1.02);if(Math.random()<.54)snow.push(-.22+Math.cos(a)*rr,y-.19,Math.sin(a)*rr*.76,rand(.016,.033),.91,.95,1);}}
+const flakeCount=innerWidth<650?220:380;for(let i=0;i<flakeCount;i++)snow.push(rand(-5,5),rand(-1,7),rand(-3,3),rand(.012,.032),.82,.89,1);
+function makePointBuffer(data){let b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);let vao=gl.createVertexArray();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,b);let stride=28;[[0,3,0],[1,3,12],[2,1,24]].forEach(([l,n,o])=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,stride,o);});gl.bindVertexArray(null);return {vao,count:data.length/7};}
+const snowBuf=makePointBuffer(snow);
+// Lit mesh builder: triangles are combined by material family to keep the draw count low.
+let verts=[];function tri(a,b,c,col){let u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]],n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]],l=Math.hypot(...n)||1;n=n.map(v=>v/l);[a,b,c].forEach(p=>verts.push(...p,...n,...col));}
+function quad3(a,b,c,d,col){tri(a,b,c,col);tri(a,c,d,col);}
+function boxMesh(cx,cy,cz,sx,sy,sz,col){let x=sx/2,y=sy/2,z=sz/2,p=[[-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]].map(v=>[v[0]+cx,v[1]+cy,v[2]+cz]);[[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[3,2,6,7],[4,5,1,0]].forEach(f=>quad3(p[f[0]],p[f[1]],p[f[2]],p[f[3]],col));}
+function sphereMesh(cx,cy,cz,r,col,seg=9,rings=7){for(let j=0;j<rings;j++){let v0=j/rings*Math.PI,v1=(j+1)/rings*Math.PI;for(let i=0;i<seg;i++){let u0=i/seg*Math.PI*2,u1=(i+1)/seg*Math.PI*2;let pt=(v,u)=>[cx+r*Math.sin(v)*Math.cos(u),cy+r*Math.cos(v),cz+r*Math.sin(v)*Math.sin(u)];quad3(pt(v0,u0),pt(v1,u0),pt(v1,u1),pt(v0,u1),col);}}}
+function cylinderMesh(cx,cy,cz,r1,r2,h,col,seg=12){for(let i=0;i<seg;i++){let a=i/seg*Math.PI*2,b=(i+1)/seg*Math.PI*2,p=(r,y,t)=>[cx+r*Math.cos(t),cy+y,cz+r*Math.sin(t)];quad3(p(r1,-h/2,a),p(r1,-h/2,b),p(r2,h/2,b),p(r2,h/2,a),col);tri([cx,cy-h/2,cz],p(r1,-h/2,b),p(r1,-h/2,a),col);}}
+// Trunk, visible roots, ornaments, star and gift base
+cylinderMesh(-.22,.34,0,.22,.115,.78,[.28,.12,.055],14);for(let k=0;k<7;k++){let a=k*Math.PI*2/7;cylinderMesh(-.22+Math.cos(a)*.19,.12,Math.sin(a)*.14,.075,.018,.48,[.31,.15,.07],7);}
+// Low, softly faceted snow mound anchors the trunk and roots to the ground.
+cylinderMesh(-.22,-.055,0,1.9,1.78,.16,[.72,.77,.79],40);
+// ornament spheres distributed on outer branches
+for(let i=0;i<54;i++){let h=rand(.7,5.3),r=1.75*(1-h/5.8)*rand(.68,1.03),a=rand(0,Math.PI*2),x=-.22+Math.cos(a)*r,z=Math.sin(a)*r*.7;let red=Math.random()<.56;sphereMesh(x,h,z,rand(.055,.09),red?[.66,.055,.045]:[.88,.52,.13],9,7);}
+// Golden star, extruded as a radiant five-point silhouette.
+let starPts=[];for(let i=0;i<10;i++){let a=-Math.PI/2+i*Math.PI/5,r=i%2===0?.31:.135;starPts.push([-.22+Math.cos(a)*r,6.28+Math.sin(a)*r,0]);}for(let i=0;i<10;i++)tri([-.22,6.28,.025],starPts[i],starPts[(i+1)%10],[1,.72,.25]);
+// One premium red gift with a genuinely open cavity, inner lining, wrapped side ribbons and a hinged lid.
+const giftX=1.56,giftZ=.58;
+boxMesh(giftX,.14,giftZ,.84,.12,.70,[.42,.018,.035]); // base
+boxMesh(giftX,.205,giftZ,.66,.025,.52,[.12,.025,.035]); // dark inner lining
+boxMesh(giftX,.46,giftZ-.31,.84,.58,.08,[.48,.025,.045]);
+boxMesh(giftX,.46,giftZ+.31,.84,.58,.08,[.48,.025,.045]);
+boxMesh(giftX-.38,.46,giftZ,.08,.58,.70,[.48,.025,.045]);
+boxMesh(giftX+.38,.46,giftZ,.08,.58,.70,[.48,.025,.045]);
+// Metallic wrapping bands follow the outside walls rather than filling the open centre.
+boxMesh(giftX,.46,giftZ+.354,.105,.58,.018,[.9,.63,.2]);boxMesh(giftX,.46,giftZ-.354,.105,.58,.018,[.9,.63,.2]);
+boxMesh(giftX,.46,giftZ+.354,.84,.07,.018,[.88,.56,.16]);boxMesh(giftX,.46,giftZ-.354,.84,.07,.018,[.88,.56,.16]);
+// Anatomical stylised hand: rounded palm, wrist, one long raised middle finger, three folded fingers and a thumb.
+function ellipsoidMesh(cx,cy,cz,rx,ry,rz,col,seg=12,rings=10){for(let j=0;j<rings;j++){let v0=j/rings*Math.PI,v1=(j+1)/rings*Math.PI;for(let i=0;i<seg;i++){let u0=i/seg*Math.PI*2,u1=(i+1)/seg*Math.PI*2;let pt=(v,u)=>[cx+rx*Math.sin(v)*Math.cos(u),cy+ry*Math.cos(v),cz+rz*Math.sin(v)*Math.sin(u)];quad3(pt(v0,u0),pt(v1,u0),pt(v1,u1),pt(v0,u1),col);}}}
+function capsuleBetween(a,b,r,col,seg=10){let ax=a[0],ay=a[1],az=a[2],bx=b[0],by=b[1],bz=b[2],dx=bx-ax,dy=by-ay,dz=bz-az,len=Math.hypot(dx,dy,dz)||1;let ux=dx/len,uy=dy/len,uz=dz/len,ref=Math.abs(uy)<.9?[0,1,0]:[1,0,0],vx=uy*ref[2]-uz*ref[1],vy=uz*ref[0]-ux*ref[2],vz=ux*ref[1]-uy*ref[0],vl=Math.hypot(vx,vy,vz)||1;vx/=vl;vy/=vl;vz/=vl;let wx=uy*vz-uz*vy,wy=uz*vx-ux*vz,wz=ux*vy-uy*vx;for(let i=0;i<seg;i++){let t0=i/seg*Math.PI*2,t1=(i+1)/seg*Math.PI*2,pt=(t,p)=>[p[0]+r*(vx*Math.cos(t)+wx*Math.sin(t)),p[1]+r*(vy*Math.cos(t)+wy*Math.sin(t)),p[2]+r*(vz*Math.cos(t)+wz*Math.sin(t))],a0=pt(t0,a),a1=pt(t1,a),b0=pt(t0,b),b1=pt(t1,b);quad3(a0,a1,b1,b0,col);}ellipsoidMesh(ax,ay,az,r,r,r,col,9,7);ellipsoidMesh(bx,by,bz,r,r,r,col,9,7);}
+function handMesh(){const skin=[.72,.39,.27],skinLight=[.81,.49,.36],nail=[.9,.66,.56];
+ ellipsoidMesh(0,-.015,0,.205,.255,.105,skin,14,12);
+ capsuleBetween([0,-.18,0],[0,-.42,-.005],.086,skin,10); // wrist
+ // long central middle finger stands unmistakably above the fist
+ capsuleBetween([0,.105,.015],[.005,.72,.025],.073,skinLight,12);
+ ellipsoidMesh(.005,.705,.103,.035,.065,.012,nail,10,8); // fingernail facing viewer
+ // index, ring and little fingers curl inward across the palm
+ const fingers=[-.17,.12,.25];
+ fingers.forEach((x,i)=>{let z=.075;capsuleBetween([x,.085,z],[x*1.02,-.055,z+.035],.055,skin,9);capsuleBetween([x*1.02,-.055,z+.035],[x*.38,-.12,z+.075],.052,skinLight,9);ellipsoidMesh(x*.38,-.12,z+.09,.048,.035,.018,skin,9,7);});
+ // thumb crosses the side of the curled fingers
+ capsuleBetween([-.16,.015,.015],[-.265,-.075,.075],.066,skin,10);capsuleBetween([-.265,-.075,.075],[-.19,-.165,.095],.057,skinLight,9);
+}
+const handStart=verts.length;handMesh();const handVertexStart=handStart;
+// Separate static mesh data, hand draws from a slice; all other props use same VBO.
+const meshBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,meshBuffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);const meshVAO=gl.createVertexArray();gl.bindVertexArray(meshVAO);gl.bindBuffer(gl.ARRAY_BUFFER,meshBuffer);[[0,3,0],[1,3,12],[2,3,24]].forEach(([l,n,o])=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,36,o);});gl.bindVertexArray(null);
+const meshVertexCount=verts.length/9,staticMeshVertexCount=handVertexStart/9,handFirst=handVertexStart/9,handCount=(verts.length/9)-handFirst;
+// The lid, its gold cross-ribbon and bow are one separate mesh, so the entire present top rotates together.
+const savedVerts=verts;verts=[];boxMesh(0,0,0,.96,.14,.82,[.56,.035,.055]);
+boxMesh(0,.076,0,.13,.014,.82,[.92,.64,.2]);boxMesh(0,.076,0,.96,.014,.13,[.92,.64,.2]);
+// sculpted bow loops, centre knot and short ribbon tails
+ellipsoidMesh(-.19,.19,0,.19,.095,.105,[.96,.66,.2],12,9);ellipsoidMesh(.19,.19,0,.19,.095,.105,[.96,.66,.2],12,9);ellipsoidMesh(0,.19,.015,.105,.105,.11,[1,.78,.34],11,9);
+boxMesh(-.095,.105,.02,.12,.22,.035,[.92,.62,.18]);boxMesh(.095,.105,.02,.12,.22,.035,[.92,.62,.18]);
+const lidData=new Float32Array(verts);verts=savedVerts;const lidBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,lidBuffer);gl.bufferData(gl.ARRAY_BUFFER,lidData,gl.STATIC_DRAW);const lidVAO=gl.createVertexArray();gl.bindVertexArray(lidVAO);gl.bindBuffer(gl.ARRAY_BUFFER,lidBuffer);[[0,3,0],[1,3,12],[2,3,24]].forEach(([l,n,o])=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,36,o);});gl.bindVertexArray(null);const lidCount=lidData.length/9;
+// Branch garlands are delicate dotted golden curves in the foliage.
+let garland=[];for(let t=0;t<7;t++){let y=.82+t*.68,rad=1.58*(1-y/6.2);for(let k=0;k<140;k++){let f=k/139,a=f*Math.PI*2*1.55+t*.5,r=rad*(.72+.28*f);garland.push(-.22+Math.cos(a)*r,y-.19*f+Math.sin(a*2)*.08,Math.sin(a)*r*.68,rand(.012,.022),.95,.62,.22);}}const garlandBuf=makePointBuffer(garland);
+// Uniform helpers
+function locs(p,names){let o={};names.forEach(n=>o[n]=gl.getUniformLocation(p,n));return o;}const su=locs(solid,['uMVP','uModel','uLight','uGlow']),wu=locs(wordProg,['uVP','uRight','uUp','uTime','uBuild','uAtlas']),pu=locs(pointProg,['uVP','uTime','uScale']);
+const proj=mat4(),view=mat4(),vp=mat4();let right=[1,0,0],up=[0,1,0],camera=[0,3.0,11.8];
+function resize(){dpr=Math.min(devicePixelRatio||1,innerWidth<650?1.25:1.7);let w=Math.floor(innerWidth*dpr*quality),h=Math.floor(innerHeight*dpr*quality);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}perspective(proj,Math.PI/4.2,w/h,.1,70);}
+function makeVP(){let a=rot*.28,eye=[Math.sin(a)*.45,3.05,11.9+Math.cos(a)*.15];lookAt(view,eye,[-.05,3.0,0],[0,1,0]);let m=mul(proj,view);return m;}
+function drawMesh(first,count,model,mvp,glow=0){gl.useProgram(solid);gl.bindVertexArray(meshVAO);gl.uniformMatrix4fv(su.uMVP,false,mvp);gl.uniformMatrix4fv(su.uModel,false,model);gl.uniform3f(su.uLight,-3,8,6);gl.uniform1f(su.uGlow,glow);gl.drawArrays(gl.TRIANGLES,first,count);}
+function drawCanopy(model,mvp){gl.useProgram(solid);gl.bindVertexArray(leafVAO);gl.uniformMatrix4fv(su.uMVP,false,mvp);gl.uniformMatrix4fv(su.uModel,false,model);gl.uniform3f(su.uLight,-3,8,6);gl.uniform1f(su.uGlow,.025);gl.drawArrays(gl.TRIANGLES,0,leafVertexCount);}
+function drawPoints(buf,vp,time,scaleV,fall=0){gl.useProgram(pointProg);gl.bindVertexArray(buf.vao);gl.uniformMatrix4fv(pu.uVP,false,vp);gl.uniform1f(pu.uTime,time);gl.uniform1f(pu.uScale,scaleV);gl.uniform1f(pu.uFall,fall);gl.drawArrays(gl.POINTS,0,buf.count);}
+function drawWords(vp,time,build){gl.useProgram(wordProg);gl.bindVertexArray(wvao);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,atlasTex);gl.uniform1i(wu.uAtlas,0);gl.uniformMatrix4fv(wu.uVP,false,vp);gl.uniform3f(wu.uRight,1,0,0);gl.uniform3f(wu.uUp,0,1,0);gl.uniform1f(wu.uTime,time);gl.uniform1f(wu.uBuild,build);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,wishCount);gl.disable(gl.BLEND);}
+// Soft atmospheric snow is animated in the vertex shader using time; formation settles over 8 seconds.
+function frame(ts){if(paused)return;let dt=Math.min(.04,(ts-last)/1000||0);last=ts;if(dt>0){fpsWindow+=dt;fpsFrames++;}if(fpsWindow>2){let fps=fpsFrames/fpsWindow;if(fps<38)quality=Math.max(.5,quality*.86);else if(fps>55)quality=Math.min(innerWidth<650?.9:1,quality+.035);fpsWindow=0;fpsFrames=0;}if(!reduced)elapsed+=dt;let time=elapsed;rot=(reduced?0:Math.sin(time*.11)*.32)+userRot;let build=reduced?1:clamp((time-1.3)/7.2,0,1);giftMix+=((giftOpen?1:0)-giftMix)*Math.min(1,dt*3.8);
+resize();gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.clearColor(.012,.025,.029,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);let mvp=makeVP();
+// Distant starfield
+let treeModel=compose(translate(0,0,0),rotY(rot));let fullVP=mul(mvp,treeModel);updateGiftHitBox(fullVP);
+// Draw the base, trunk, ornaments and star, then the actual layered needle geometry.
+drawMesh(0,staticMeshVertexCount,treeModel,fullVP,.045);
+drawCanopy(treeModel,fullVP);drawPoints(garlandBuf,fullVP,time,1.1);
+// Gift body and lid; lid hinges upward on open. The gift remains a single present.
+let lidModel=compose(translate(giftX,.84,giftZ-.34),rotX(-giftMix*1.18),translate(0,0,.34));
+let lidMVP=mul(fullVP,lidModel);gl.useProgram(solid);gl.bindVertexArray(lidVAO);gl.uniformMatrix4fv(su.uMVP,false,lidMVP);gl.uniformMatrix4fv(su.uModel,false,lidModel);gl.uniform3f(su.uLight,-3,8,6);gl.uniform1f(su.uGlow,.04);gl.drawArrays(gl.TRIANGLES,0,lidCount);
+// Hand rises out of the gift as it opens.
+if(giftMix>.015){let hm=compose(translate(giftX,.62+giftMix*.48,giftZ),rotY(-.18));drawMesh(handFirst,handCount,hm,mul(fullVP,hm),.03);}
+// snowfall foreground and distant flurries
+ gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);drawPoints(snowBuf,mvp,time,1.3,1.0);gl.disable(gl.BLEND);
+// Wishes are the primary visible structure: multilingual text sits through the 3D foliage depth.
+drawWords(fullVP,time,build);
+// subtle star halo rendered as glowing points around the topper
+if(build>.35){gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);drawPoints(starGlow,mvp,time,1.7);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.BLEND);}
+requestAnimationFrame(frame);}
+// Small star halo points
+let starGlowData=[];for(let i=0;i<70;i++){let a=rand(0,Math.PI*2),r=rand(.12,.48);starGlowData.push(-.22+Math.cos(a)*r,6.28+Math.sin(a)*r,rand(-.12,.12),rand(.018,.045),1,.7,.3);}const starGlow=makePointBuffer(starGlowData);
+// Interactive gift hit region projected approximately in screen space; pointer drag gently orbits the artwork.
+let giftHitBox=null;
+function screenPoint(x,y,z,m){let cx=m[0]*x+m[4]*y+m[8]*z+m[12],cy=m[1]*x+m[5]*y+m[9]*z+m[13],cw=m[3]*x+m[7]*y+m[11]*z+m[15];if(cw<=0)return null;let r=canvas.getBoundingClientRect();return {x:r.left+(cx/cw*.5+.5)*r.width,y:r.top+(1-(cy/cw*.5+.5))*r.height};}
+function updateGiftHitBox(m){let pts=[];for(let x of [giftX-.56,giftX+.56])for(let y of [.02,1.42])for(let z of [giftZ-.48,giftZ+.48]){let q=screenPoint(x,y,z,m);if(q)pts.push(q);}if(!pts.length){giftHitBox=null;return;}let r=canvas.getBoundingClientRect(),xs=pts.map(p=>p.x),ys=pts.map(p=>p.y),pad=14;giftHitBox={l:Math.max(r.left,Math.min(...xs)-pad),r:Math.min(r.right,Math.max(...xs)+pad),t:Math.max(r.top,Math.min(...ys)-pad),b:Math.min(r.bottom,Math.max(...ys)+pad)};}
+function giftHit(x,y){return !!giftHitBox&&x>=giftHitBox.l&&x<=giftHitBox.r&&y>=giftHitBox.t&&y<=giftHitBox.b;}
+canvas.addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;canvas.setPointerCapture?.(e.pointerId);});canvas.addEventListener('pointerup',e=>{if(dragging&&Math.abs(e.clientX-lastX)<12&&giftHit(e.clientX,e.clientY)){giftOpen=!giftOpen;}dragging=false;});canvas.addEventListener('pointermove',e=>{if(dragging){let dx=e.clientX-lastX;lastX=e.clientX;userRot=clamp(userRot+dx*.004,-1.0,1.0);}});canvas.addEventListener('pointercancel',()=>dragging=false);
+document.addEventListener('visibilitychange',()=>{paused=document.hidden;if(!paused){last=performance.now();requestAnimationFrame(frame);}});addEventListener('resize',resize);resize();requestAnimationFrame(frame);
+})();
+</script></body></html>
